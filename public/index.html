@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ドラクエ風マルチプレイヤー</title>
+<script src="/socket.io/socket.io.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a12;
+    color: #e8e0c8;
+    font-family: 'Courier New', monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    gap: 10px;
+  }
+
+  h1 {
+    font-size: 14px;
+    letter-spacing: 4px;
+    color: #c8a020;
+    text-transform: uppercase;
+  }
+
+  /* ── ログイン画面 ── */
+  #login-screen {
+    background: #14141e;
+    border: 2px solid #4050a0;
+    padding: 32px 40px;
+    text-align: center;
+    image-rendering: pixelated;
+  }
+  #login-screen h2 { font-size: 18px; color: #c8a020; margin-bottom: 20px; letter-spacing: 2px; }
+  #login-screen input {
+    background: #0a0a12;
+    border: 1px solid #4050a0;
+    color: #e8e0c8;
+    font-family: 'Courier New', monospace;
+    font-size: 14px;
+    padding: 8px 12px;
+    width: 200px;
+    display: block;
+    margin: 0 auto 8px;
+  }
+  #login-screen input:focus { outline: none; border-color: #c8a020; }
+  #login-screen label { font-size: 12px; color: #8880a0; margin-bottom: 4px; display: block; }
+  #color-row { display: flex; gap: 8px; justify-content: center; margin: 10px 0 16px; }
+  .color-opt {
+    width: 24px; height: 24px;
+    border: 2px solid transparent;
+    cursor: pointer;
+    border-radius: 2px;
+  }
+  .color-opt.selected { border-color: #fff; }
+  #btn-join {
+    background: #2840a0;
+    border: none;
+    color: #e8e0c8;
+    font-family: 'Courier New', monospace;
+    font-size: 14px;
+    padding: 10px 28px;
+    cursor: pointer;
+    letter-spacing: 2px;
+    margin-top: 4px;
+  }
+  #btn-join:hover { background: #3850c0; }
+
+  /* ── ゲーム画面 ── */
+  #game-screen { display: none; }
+  canvas {
+    border: 2px solid #4050a0;
+    image-rendering: pixelated;
+    display: block;
+  }
+
+  /* HUD */
+  #hud {
+    display: flex;
+    gap: 12px;
+    width: 540px;
+    font-size: 11px;
+  }
+  .hud-box {
+    background: #14141e;
+    border: 1px solid #2830608c;
+    padding: 4px 10px;
+    color: #8880a0;
+    flex: 1;
+  }
+  .hud-box span { color: #c8a020; }
+
+  /* チャット */
+  #chat-area {
+    width: 540px;
+    background: #0e0e18;
+    border: 1px solid #283060;
+    height: 72px;
+    overflow-y: auto;
+    padding: 4px 8px;
+    font-size: 11px;
+    line-height: 1.8;
+  }
+  .chat-line { color: #a09898; }
+  .chat-name { font-weight: bold; }
+  .chat-sys  { color: #506090; font-style: italic; }
+
+  #chat-input-row { display: flex; gap: 0; width: 540px; }
+  #chat-input {
+    flex: 1;
+    background: #0e0e18;
+    border: 1px solid #283060;
+    border-right: none;
+    color: #e8e0c8;
+    font-family: 'Courier New', monospace;
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+  #chat-input:focus { outline: none; border-color: #4050a0; }
+  #chat-send {
+    background: #2030508c;
+    border: 1px solid #283060;
+    color: #8880a0;
+    font-family: 'Courier New', monospace;
+    font-size: 11px;
+    padding: 5px 12px;
+    cursor: pointer;
+  }
+  #chat-send:hover { background: #283060; color: #e8e0c8; }
+
+  #ctrl-hint {
+    font-size: 10px;
+    color: #503860;
+    letter-spacing: 1px;
+  }
+</style>
+</head>
+<body>
+
+<h1>▼ Quest Online ▼</h1>
+
+<!-- ログイン画面 -->
+<div id="login-screen">
+  <h2>冒険者の登録</h2>
+  <label>なまえ</label>
+  <input id="input-name" type="text" maxlength="8" placeholder="冒険者" value="冒険者">
+  <label style="margin-top:10px">カラー</label>
+  <div id="color-row">
+    <div class="color-opt selected" style="background:#4060e8" data-color="#4060e8"></div>
+    <div class="color-opt" style="background:#e84040" data-color="#e84040"></div>
+    <div class="color-opt" style="background:#20b040" data-color="#20b040"></div>
+    <div class="color-opt" style="background:#e09020" data-color="#e09020"></div>
+    <div class="color-opt" style="background:#a020e0" data-color="#a020e0"></div>
+    <div class="color-opt" style="background:#20c0c0" data-color="#20c0c0"></div>
+  </div>
+  <button id="btn-join">ぼうけんをはじめる</button>
+</div>
+
+<!-- ゲーム画面 -->
+<div id="game-screen">
+  <div id="hud">
+    <div class="hud-box">座標: <span id="pos-disp">-</span></div>
+    <div class="hud-box">プレイヤー数: <span id="player-count">1</span></div>
+    <div class="hud-box">接続: <span id="conn-disp" style="color:#20b040">接続中...</span></div>
+  </div>
+  <canvas id="c" width="540" height="360"></canvas>
+  <div id="chat-area"></div>
+  <div id="chat-input-row">
+    <input id="chat-input" type="text" placeholder="メッセージを入力... (Enter)" maxlength="50">
+    <button id="chat-send">送信</button>
+  </div>
+  <div id="ctrl-hint">[ 矢印キー / WASD で移動 ]</div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════
+//  定数・マップ定義
+// ═══════════════════════════════════════════════
+const TILE = 16, COLS = 33, ROWS = 22;
+const W = TILE * COLS, H = TILE * ROWS;
+
+const T = { GRASS:0, WATER:1, TREE:2, PATH:3, FLOWER:4, CHEST:5 };
+const C = {
+  GRASS:'#5aaa3a', GRASS2:'#4e9830',
+  WATER:'#3878c8', WATER2:'#2860aa',
+  TREE:'#1a7a20',  TREE2:'#145e18',
+  PATH:'#c8a870',  PATH2:'#b09050',
+  FLOWER:'#e84090',CHEST:'#c8a020',
+};
+
+function buildMap() {
+  const m = [];
+  for (let r = 0; r < ROWS; r++) {
+    m.push([]);
+    for (let c = 0; c < COLS; c++) {
+      let t = T.GRASS;
+      if (r < 3 || r >= ROWS-3 || c < 3 || c >= COLS-3) t = T.WATER;
+      else if (r === 10 || c === 16) t = T.PATH;
+      else if ((r+c) % 11 === 0 && r>3 && r<ROWS-3 && c>3 && c<COLS-3) t = T.TREE;
+      else if ((r*3+c*7) % 17 === 0) t = T.FLOWER;
+      m[r].push(t);
+    }
+  }
+  m[6][10] = T.CHEST;
+  m[14][22] = T.CHEST;
+  return m;
+}
+const MAP = buildMap();
+
+function isWalkable(x, y) {
+  if (x<0||x>=COLS||y<0||y>=ROWS) return false;
+  return MAP[y][x] !== T.WATER && MAP[y][x] !== T.TREE;
+}
+
+// ═══════════════════════════════════════════════
+//  描画
+// ═══════════════════════════════════════════════
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function drawTile(tx, ty) {
+  const x = tx*TILE, y = ty*TILE;
+  const t = MAP[ty][tx];
+  if (t === T.GRASS) {
+    ctx.fillStyle = (tx+ty)%2===0 ? C.GRASS : C.GRASS2;
+    ctx.fillRect(x,y,TILE,TILE);
+  } else if (t === T.WATER) {
+    ctx.fillStyle = (tx+ty)%2===0 ? C.WATER : C.WATER2;
+    ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle='rgba(255,255,255,0.12)';
+    ctx.fillRect(x+2,y+4,TILE-4,2);
+  } else if (t === T.TREE) {
+    ctx.fillStyle = C.GRASS; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle = C.TREE2; ctx.fillRect(x+2,y+6,12,10);
+    ctx.fillStyle = C.TREE;
+    ctx.beginPath(); ctx.arc(x+8,y+6,6,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#8B5E3C'; ctx.fillRect(x+6,y+10,4,6);
+  } else if (t === T.PATH) {
+    ctx.fillStyle = (tx+ty)%2===0 ? C.PATH : C.PATH2;
+    ctx.fillRect(x,y,TILE,TILE);
+  } else if (t === T.FLOWER) {
+    ctx.fillStyle=C.GRASS; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle=C.FLOWER; ctx.fillRect(x+5,y+4,4,4);
+    ctx.fillStyle='#f0e030'; ctx.fillRect(x+6,y+5,2,2);
+  } else if (t === T.CHEST) {
+    ctx.fillStyle=C.GRASS; ctx.fillRect(x,y,TILE,TILE);
+    ctx.fillStyle='#8B4000'; ctx.fillRect(x+2,y+6,12,8);
+    ctx.fillStyle=C.CHEST;  ctx.fillRect(x+2,y+4,12,4);
+    ctx.fillStyle='#ffd040'; ctx.fillRect(x+6,y+7,4,3);
+  }
+}
+
+function drawChar(wx, wy, color, name, isYou, frame) {
+  const x = wx*TILE + TILE/2;
+  const y = wy*TILE + TILE/2;
+  const bob = Math.sin(frame*0.12 + wx*0.5) * (isYou ? 1.2 : 0.8);
+  const bx = Math.floor(x-5), by = Math.floor(y-10+bob);
+  ctx.fillStyle = color;
+  ctx.fillRect(bx+1,by,8,8);
+  ctx.fillStyle='#f0c890'; ctx.fillRect(bx+2,by+1,6,5);
+  ctx.fillStyle=color;     ctx.fillRect(bx,by+8,10,6);
+  ctx.fillStyle='#d0a060'; ctx.fillRect(bx+2,by+8,2,6); ctx.fillRect(bx+6,by+8,2,6);
+  if (isYou) {
+    ctx.fillStyle='#fff';
+    ctx.fillRect(bx+1,by+2,2,2); ctx.fillRect(bx+5,by+2,2,2);
+    // 名前は白
+    ctx.fillStyle='#ffffff';
+  } else {
+    ctx.fillStyle='#f0e8b0';
+  }
+  ctx.font='8px monospace';
+  ctx.textAlign='center';
+  ctx.fillText(name, Math.floor(x), Math.floor(y-13+bob));
+}
+
+// ═══════════════════════════════════════════════
+//  ゲーム状態
+// ═══════════════════════════════════════════════
+let myId = null;
+let myPlayer = { x:16, y:10, name:'冒険者', color:'#4060e8' };
+let otherPlayers = {};   // { id: { x, y, name, color } }
+let frame = 0;
+let moveTimer = 0;
+const keys = {};
+
+// ═══════════════════════════════════════════════
+//  Socket.io 接続
+// ═══════════════════════════════════════════════
+// 同じサーバーに接続（本番はURLを変える）
+const socket = io(location.origin);
+
+socket.on('connect', () => {
+  document.getElementById('conn-disp').textContent = '接続済み';
+  document.getElementById('conn-disp').style.color = '#20b040';
+});
+
+socket.on('disconnect', () => {
+  document.getElementById('conn-disp').textContent = '切断';
+  document.getElementById('conn-disp').style.color = '#e84040';
+});
+
+// サーバーから「現在の全プレイヤー一覧」を受け取る
+socket.on('init', (players) => {
+  myId = socket.id;
+  otherPlayers = {};
+  for (const [id, p] of Object.entries(players)) {
+    if (id !== myId) otherPlayers[id] = p;
+  }
+  updatePlayerCount();
+  addChatLine('接続しました！', 'sys');
+});
+
+// 他のプレイヤーが参加
+socket.on('player_joined', (p) => {
+  if (p.id === myId) return;
+  otherPlayers[p.id] = p;
+  updatePlayerCount();
+  addChatLine(`${p.name} がフィールドに参加しました`, 'sys');
+});
+
+// 他のプレイヤーの位置更新
+socket.on('player_moved', (data) => {
+  if (data.id === myId) return;
+  if (otherPlayers[data.id]) {
+    otherPlayers[data.id].x = data.x;
+    otherPlayers[data.id].y = data.y;
+  }
+});
+
+// プレイヤーが退出
+socket.on('player_left', (id) => {
+  const p = otherPlayers[id];
+  if (p) addChatLine(`${p.name} が去りました`, 'sys');
+  delete otherPlayers[id];
+  updatePlayerCount();
+});
+
+// チャット受信
+socket.on('chat_message', (data) => {
+  addChatLine(data.text, 'chat', data.name, data.color);
+});
+
+// ═══════════════════════════════════════════════
+//  UI ヘルパー
+// ═══════════════════════════════════════════════
+function addChatLine(text, type, name, color) {
+  const el = document.getElementById('chat-area');
+  const d = document.createElement('div');
+  d.className = 'chat-line';
+  if (type === 'sys') {
+    d.className = 'chat-line chat-sys';
+    d.textContent = '★ ' + text;
+  } else {
+    d.innerHTML = `<span class="chat-name" style="color:${color}">${name}</span>: ${text}`;
+  }
+  el.appendChild(d);
+  el.scrollTop = el.scrollHeight;
+}
+
+function updatePlayerCount() {
+  document.getElementById('player-count').textContent =
+    Object.keys(otherPlayers).length + 1;
+}
+
+// ═══════════════════════════════════════════════
+//  メインループ
+// ═══════════════════════════════════════════════
+function loop() {
+  frame++;
+
+  // マップ描画
+  for (let r=0; r<ROWS; r++)
+    for (let c=0; c<COLS; c++)
+      drawTile(c,r);
+
+  // 自分の移動（10フレームに1マス）
+  moveTimer++;
+  if (moveTimer >= 10) {
+    let mx=0, my=0;
+    if (keys['ArrowLeft']  || keys['a'] || keys['A']) mx=-1;
+    if (keys['ArrowRight'] || keys['d'] || keys['D']) mx= 1;
+    if (keys['ArrowUp']    || keys['w'] || keys['W']) my=-1;
+    if (keys['ArrowDown']  || keys['s'] || keys['S']) my= 1;
+    if (mx||my) {
+      const nx = myPlayer.x+mx, ny = myPlayer.y+my;
+      if (isWalkable(nx,ny)) {
+        myPlayer.x = nx; myPlayer.y = ny;
+        // ── サーバーに位置を送信 ──
+        socket.emit('move', { x:nx, y:ny });
+        document.getElementById('pos-disp').textContent = `(${nx}, ${ny})`;
+        if (MAP[ny][nx] === T.CHEST)
+          addChatLine('宝箱を発見した！', 'sys');
+      }
+      moveTimer = 0;
+    }
+  }
+
+  // 他プレイヤーを描画
+  for (const p of Object.values(otherPlayers))
+    drawChar(p.x, p.y, p.color, p.name, false, frame);
+
+  // 自分を描画（常に最前面）
+  drawChar(myPlayer.x, myPlayer.y, myPlayer.color, myPlayer.name, true, frame);
+
+  requestAnimationFrame(loop);
+}
+
+// ═══════════════════════════════════════════════
+//  ログイン処理
+// ═══════════════════════════════════════════════
+let selectedColor = '#4060e8';
+
+document.querySelectorAll('.color-opt').forEach(el => {
+  el.addEventListener('click', () => {
+    document.querySelectorAll('.color-opt').forEach(e => e.classList.remove('selected'));
+    el.classList.add('selected');
+    selectedColor = el.dataset.color;
+  });
+});
+
+document.getElementById('btn-join').addEventListener('click', () => {
+  const name = document.getElementById('input-name').value.trim() || '冒険者';
+  myPlayer.name  = name;
+  myPlayer.color = selectedColor;
+  socket.emit('join', { name, color: selectedColor });
+  document.getElementById('login-screen').style.display = 'none';
+  document.getElementById('game-screen').style.display  = 'block';
+  loop();
+});
+
+// ═══════════════════════════════════════════════
+//  チャット送信
+// ═══════════════════════════════════════════════
+function sendChat() {
+  const input = document.getElementById('chat-input');
+  const text = input.value.trim();
+  if (!text) return;
+  socket.emit('chat', text);
+  input.value = '';
+}
+
+document.getElementById('chat-send').addEventListener('click', sendChat);
+document.getElementById('chat-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { sendChat(); e.preventDefault(); }
+});
+
+// ═══════════════════════════════════════════════
+//  キー入力
+// ═══════════════════════════════════════════════
+document.addEventListener('keydown', (e) => {
+  keys[e.key] = true;
+  const movKeys = ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
+  if (movKeys.includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', (e) => { keys[e.key] = false; });
+</script>
+</body>
+</html>
