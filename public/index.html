@@ -191,24 +191,34 @@ const C = {
   FLOWER:'#e84090',CHEST:'#c8a020',
 };
 
-function buildMap() {
+// 区画（セクター）の座標
+let sectorX = 0;
+let sectorY = 0;
+
+function buildMap(sx, sy) {
   const m = [];
   for (let r = 0; r < ROWS; r++) {
     m.push([]);
     for (let c = 0; c < COLS; c++) {
       let t = T.GRASS;
-      if (r < 3 || r >= ROWS-3 || c < 3 || c >= COLS-3) t = T.WATER;
-      else if (r === 10 || c === 16) t = T.PATH;
-      else if ((r+c) % 11 === 0 && r>3 && r<ROWS-3 && c>3 && c<COLS-3) t = T.TREE;
-      else if ((r*3+c*7) % 17 === 0) t = T.FLOWER;
+      // 区画の端を水ではなくし、地続きにする
+      if (r === 10 || c === 16) t = T.PATH;
+      // 区画座標(sx, sy)を使って、木や花の配置をランダム（擬似）に変える
+      else if ((r + c + Math.abs(sx*3) + Math.abs(sy*5)) % 11 === 0 && r>0 && r<ROWS-1 && c>0 && c<COLS-1) t = T.TREE;
+      else if ((r*3 + c*7 + Math.abs(sx) + Math.abs(sy)) % 17 === 0) t = T.FLOWER;
       m[r].push(t);
     }
   }
-  m[6][10] = T.CHEST;
-  m[14][22] = T.CHEST;
+// 初期マップ(0,0)にだけ宝箱を置く
+  if (sx === 0 && sy === 0) {
+    m[6][10] = T.CHEST;
+    m[14][22] = T.CHEST;
+  }
   return m;
 }
-const MAP = buildMap();
+
+// 現在のマップデータを保持する変数
+let MAP = buildMap(sectorX, sectorY);
 
 function isWalkable(x, y) {
   if (x<0||x>=COLS||y<0||y>=ROWS) return false;
@@ -380,21 +390,45 @@ function loop() {
   moveTimer++;
   if (moveTimer >= 10) {
     let mx=0, my=0;
+    // どのキーが押されているか判定
     if (keys['ArrowLeft']  || keys['a'] || keys['A']) mx=-1;
     if (keys['ArrowRight'] || keys['d'] || keys['D']) mx= 1;
     if (keys['ArrowUp']    || keys['w'] || keys['W']) my=-1;
     if (keys['ArrowDown']  || keys['s'] || keys['S']) my= 1;
-    if (mx||my) {
+
+    // どこかに移動しようとしている場合
+    if (mx !== 0 || my !== 0) {
       const nx = myPlayer.x+mx, ny = myPlayer.y+my;
-      if (isWalkable(nx,ny)) {
-        myPlayer.x = nx; myPlayer.y = ny;
-        // ── サーバーに位置を送信 ──
-        socket.emit('move', { x:nx, y:ny });
-        document.getElementById('pos-disp').textContent = `(${nx}, ${ny})`;
-        if (MAP[ny][nx] === T.CHEST)
-          addChatLine('宝箱を発見した！', 'sys');
+      
+      // 画面端を越えたかどうかの判定（ゼルダ方式の遷移）
+      let mapChanged = false;
+      let finalX = nx;
+      let finalY = ny;
+
+      if (nx < 0) { finalX = COLS - 1; sectorX--; mapChanged = true; }
+      else if (nx >= COLS) { finalX = 0; sectorX++; mapChanged = true; }
+      
+      if (ny < 0) { finalY = ROWS - 1; sectorY--; mapChanged = true; }
+      else if (ny >= ROWS) { finalY = 0; sectorY++; mapChanged = true; }
+
+      // マップが切り替わった場合の処理
+      if (mapChanged) {
+        MAP = buildMap(sectorX, sectorY);
+        myPlayer.x = finalX;
+        myPlayer.y = finalY;
+        // サーバーへ「新しい区画」と「座標」を送信する
+        socket.emit('move', { x: finalX, y: finalY, sx: sectorX, sy: sectorY });
+        document.getElementById('pos-disp').textContent = `[${sectorX},${sectorY}] (${finalX}, ${finalY})`;
+        moveTimer = 0;
+      } 
+      // マップ内での通常の移動
+      else if (isWalkable(finalX, finalY)) {
+        myPlayer.x = finalX; myPlayer.y = finalY;
+        socket.emit('move', { x: finalX, y: finalY, sx: sectorX, sy: sectorY });
+        document.getElementById('pos-disp').textContent = `[${sectorX},${sectorY}] (${finalX}, ${finalY})`;
+        if (MAP[finalY][finalX] === T.CHEST) addChatLine('宝箱を発見した！', 'sys');
+        moveTimer = 0;
       }
-      moveTimer = 0;
     }
   }
 
@@ -407,6 +441,7 @@ function loop() {
 
   requestAnimationFrame(loop);
 }
+
 
 // ═══════════════════════════════════════════════
 //  ログイン処理

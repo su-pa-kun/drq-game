@@ -11,24 +11,17 @@ const path    = require('path');
 const app    = express();
 const server = http.createServer(app);
 const io     = new Server(server, {
-  cors: { origin: '*' }   // 開発中は全オリジン許可
+  cors: { origin: '*' }
 });
 
-// 静的ファイル（public/フォルダ）を配信
 app.use(express.static(path.join(__dirname, '../public')));
 
 // ──────────────────────────────────────────────
 //  プレイヤー管理
 // ──────────────────────────────────────────────
-const players = {};   // { socketId: { id, x, y, name, color } }
-
-// マップ上を歩けるかどうかの簡易チェック（本来はクライアントと同じマップデータを持つ）
+const players = {}; 
 const COLS = 33;
 const ROWS = 22;
-
-function isInBounds(x, y) {
-  return x >= 3 && x < COLS - 3 && y >= 3 && y < ROWS - 3;
-}
 
 // ──────────────────────────────────────────────
 //  Socket.io イベント処理
@@ -38,49 +31,95 @@ io.on('connection', (socket) => {
 
   // ① 新しいプレイヤーが参加
   socket.on('join', (data) => {
-    // data = { name: 'プレイヤー名', color: '#hex' }
     players[socket.id] = {
       id:    socket.id,
-      x:     Math.floor(COLS / 2),   // 初期位置: マップ中央
-      y:     Math.floor(ROWS / 2),
+      x:     16,
+      y:     10,
+      sx:    0,  // 区画X（セクター）
+      sy:    0,  // 区画Y（セクター）
       name:  data.name  || '冒険者',
       color: data.color || '#4060e8',
     };
 
-    // 参加したプレイヤーに「現在の全員の情報」を送る
-    socket.emit('init', players);
+    const roomName = `sector_0_0`;
+    socket.join(roomName); // 初期マップのルームに参加
 
-    // 他の全員に「新プレイヤー追加」を通知
-    socket.broadcast.emit('player_joined', players[socket.id]);
+    // 同じ区画にいるプレイヤーだけを抽出して送信
+    const sectorPlayers = {};
+    for (const id in players) {
+      if (players[id].sx === 0 && players[id].sy === 0) {
+        sectorPlayers[id] = players[id];
+      }
+    }
 
-    console.log(`[参加] ${players[socket.id].name} (${socket.id})`);
+    socket.emit('init', sectorPlayers);
+    socket.to(roomName).emit('player_joined', players[socket.id]);
+    
+    console.log(`[参加] ${players[socket.id].name} (${socket.id}) -> ${roomName}`);
   });
 
   // ② プレイヤーが移動した
   socket.on('move', (data) => {
-    // data = { x: number, y: number }
     const p = players[socket.id];
     if (!p) return;
 
-    // サーバー側でも簡単なバリデーション（チート防止の基本）
-    const dx = Math.abs(data.x - p.x);
-    const dy = Math.abs(data.y - p.y);
-    if (dx > 1 || dy > 1) return;      // 1マス以上は拒否
-    if (!isInBounds(data.x, data.y)) return;  // 範囲外は拒否
+    const oldRoom = `sector_${p.sx}_${p.sy}`;
+    const newRoom = `sector_${data.sx}_${data.sy}`;
+    const sectorChanged = (oldRoom !== newRoom);
 
-    p.x = data.x;
-    p.y = data.y;
+    // ▼ マップ（区画）をまたいだ場合の処理
+    if (sectorChanged) {
+      // 古いマップから退出
+      socket.leave(oldRoom);
+      socket.to(oldRoom).emit('player_left', socket.id);
 
-    // 全プレイヤーに位置更新を送る（送信者含む）
-    io.emit('player_moved', { id: socket.id, x: p.x, y: p.y });
+      // プレイヤーデータを新しい座標・区画に更新
+      p.sx = data.sx;
+      p.sy = data.sy;
+      p.x = data.x;
+      p.y = data.y;
+
+      // 新しいマップに参加
+      socket.join(newRoom);
+
+      // 新しいマップにいる現在のプレイヤー一覧を取得
+      const sectorPlayers = {};
+      for (const id in players) {
+        if (players[id].sx === p.sx && players[id].sy === p.sy) {
+          sectorPlayers[id] = players[id];
+        }
+      }
+
+      // クライアントの表示を新しいマップの人たちで初期化させる
+      socket.emit('init', sectorPlayers);
+      // 新しいマップの人たちに自分の登場を通知
+      socket.to(newRoom).emit('player_joined', p);
+      
+      console.log(`[移動] ${p.name} が ${newRoom} へ移動しました`);
+    } 
+    // ▼ 同じマップ内での通常の移動
+    else {
+      // チート防止：1マスずつの移動かチェック
+      const dx = Math.abs(data.x - p.x);
+      const dy = Math.abs(data.y - p.y);
+      if (dx > 1 || dy > 1) return;
+      if (data.x < 0 || data.x >= COLS || data.y < 0 || data.y >= ROWS) return;
+
+      p.x = data.x;
+      p.y = data.y;
+      
+      // 同じルーム（区画）の人にだけ位置を同期
+      io.to(newRoom).emit('player_moved', { id: socket.id, x: p.x, y: p.y });
+    }
   });
 
-  // ③ チャットメッセージ（オプション機能）
+  // ③ チャットメッセージ
   socket.on('chat', (text) => {
     const p = players[socket.id];
     if (!p || typeof text !== 'string') return;
-    const msg = text.slice(0, 50);   // 50文字制限
-    io.emit('chat_message', { name: p.name, color: p.color, text: msg });
+    const msg = text.slice(0, 50);
+    // 同じルーム（区画）の人にだけチャットを送信
+    io.to(`sector_${p.sx}_${p.sy}`).emit('chat_message', { name: p.name, color: p.color, text: msg });
   });
 
   // ④ 切断
@@ -88,9 +127,9 @@ io.on('connection', (socket) => {
     const p = players[socket.id];
     if (p) {
       console.log(`[退出] ${p.name} (${socket.id})`);
+      // 同じルーム（区画）の人にだけ退出を通知
+      io.to(`sector_${p.sx}_${p.sy}`).emit('player_left', socket.id);
       delete players[socket.id];
-      // 全員に「プレイヤーが去った」を通知
-      io.emit('player_left', socket.id);
     }
   });
 });
